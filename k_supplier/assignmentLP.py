@@ -21,7 +21,7 @@ def randomized_rounding(X,l,prng):
     return np.asarray(allocations)
 
 
-def max_min_allocation(utilities,seed,logfile,timelimit=None):
+def max_min_allocation(utilities, eligible, seed, logfile, timelimit=None):
     """
     m agents
     n goods
@@ -48,10 +48,10 @@ def max_min_allocation(utilities,seed,logfile,timelimit=None):
         )
     )
     model.addConstrs(
-        (x[i, j] == 0
+        x[i, j] == 0
         for i in range(m)
         for j in range(n)
-        if utilities[i, j] == 0)
+        if not eligible[i, j]
     )
     model.setObjective(T, GRB.MAXIMIZE)
     model.optimize()
@@ -62,64 +62,70 @@ def max_min_allocation(utilities,seed,logfile,timelimit=None):
 def assignment_LP(I, objective, prepared, l_values=None, timelimit=None):
 
     prng = np.random.default_rng(I["seed"])
-    U, centers, pre_cost, assignments, apx_ratio, prep_runtime = prepared
+    (U, centers, assignments, counts, candidate_idx,
+    eligible, radius, replacement_radius, prep_runtime) = prepared
 
-    start = time.time()
+    start = time.perf_counter()
     LP_obj, x = max_min_allocation(
         utilities=U,
+        eligible=eligible,
         seed=I["seed"],
         logfile=f"logs/{I['dataset']}_assignment_LP_{I['seed']}.log",
-        timelimit=timelimit
+        timelimit=timelimit,
     )
-    counts = prepare_group_cluster_counts(I, assignments)
-    lp_runtime = time.time() - start
+    x = np.where(eligible, np.maximum(x, 0), 0)
+    lp_runtime = time.perf_counter() - start
 
-    if l_values is None:
-        l_values = {2**i for i in range(11)}
-    else:
-        l_values = set(l_values)
-
-    max_l = max(l_values)
+    l_values = (
+        {2**i for i in range(11)}
+        if l_values is None else set(l_values)
+    )
 
     rounding_runtime = 0
-    pre_runtime = 0
+    evaluation_runtime = 0
     best_metric = -np.inf
     best_allocation = None
-
     outputs = []
 
-    for r in range(1, max_l + 1):
+    columns = np.arange(U.shape[1])
+    client_idx = np.asarray(I["C_idx"])
+
+    for trial in range(1, max(l_values) + 1):
 
         # Generate a rounded allocation
-        start = time.time()
+        start = time.perf_counter()
         allocation = randomized_rounding(x, 1, prng)[0]
-        rounding_runtime += time.time() - start
+        rounding_runtime += time.perf_counter() - start
 
         # Evaluate before center reassignment
-        start = time.time()
-        metric = compute_metrics(counts, allocation)[f"{objective}_metric_min"]
+        start = time.perf_counter()
+        metrics = compute_metrics(counts, allocation)
+        metric = metrics[f"{objective}_metric_min"]
+
         if metric > best_metric:
             best_metric = metric
             best_allocation = allocation.copy()
-        pre_runtime += time.time() - start
+            best_metrics = metrics
 
-        if r in l_values:
+        evaluation_runtime += time.perf_counter() - start
+
+        if trial in l_values:
+            center_idx = candidate_idx[best_allocation, columns]
             outputs.append({
                 "runtime": (
                     prep_runtime
                     + lp_runtime
                     + rounding_runtime
-                    + pre_runtime
+                    + evaluation_runtime
                 ),
-                "l":r,
-                "apx_ratio":apx_ratio,
-                "pre_cost":pre_cost,
-                "post_cost":compute_clustering_cost(
-                    I, 
-                    centers, 
-                    assignments, 
-                    best_allocation
+                "l":trial,
+                "apx_ratio":3,
+                "pre_cost":radius,
+                "post_cost": compute_clustering_cost(
+                    I, assignments, best_allocation, candidate_idx
                 ),
+                "replacement_radius": replacement_radius,
+                "cost_bound": radius + replacement_radius,
                 "LP_obj":LP_obj,
                 **compute_metrics(
                     counts, best_allocation

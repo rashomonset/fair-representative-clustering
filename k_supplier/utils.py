@@ -17,6 +17,45 @@ def assign_points_l1(points, centers):
     return assignments
 
 
+def client_representatives(I):
+    prng = np.random.default_rng(I["seed"])
+    client_idx = np.asarray(I["C_idx"])
+    clients = I["U"][client_idx]
+    selected = [prng.integers(len(clients))]
+    min_distances = l1_distances(clients, clients[selected[0]])
+
+    for _ in range(1, I["k"]):
+        if min_distances.max() == 0:
+            break
+        next_idx = np.argmax(min_distances)
+        selected.append(next_idx)
+        np.minimum(
+            min_distances,
+            l1_distances(clients, clients[next_idx]),
+            out=min_distances,
+        )
+    return client_idx[selected], float(min_distances.max())
+
+
+def replacement_candidates(I, centers, radius):
+    t, k = I["t"], len(centers)
+    candidate_idx = np.full((t, k), -1, dtype=int)
+    distances = np.full((t, k), np.inf)
+    for i in range(t):
+        facilities = np.asarray(I["GG_idx"][i], dtype=int)
+        if facilities.size == 0:
+            continue
+        for j, center in enumerate(centers):
+            d = l1_distances(I["U"][facilities], center)
+            nearest = np.argmin(d)
+            candidate_idx[i, j] = facilities[nearest]
+            distances[i, j] = d[nearest]
+    nearest_radius = distances.min(axis=0).max()
+    replacement_radius = max(radius / 2, nearest_radius)
+    eligible = distances <= replacement_radius
+    return candidate_idx, eligible, float(replacement_radius)
+
+
 def k_supplier(I,seed):
     S, S_idx, cost, apx_ratio = k_supplier_3apx(I,seed)
     _, positions = np.unique(S_idx, return_index=True)
@@ -26,36 +65,32 @@ def k_supplier(I,seed):
     return S, S_idx, cost, apx_ratio
 
 
-def create_utility_matrix(I,k_supplier,objective):
-
-    _, center_idx, cost, apx_ratio = k_supplier(I, I["seed"])
-    center_idx = I["F_idx"][np.asarray(center_idx, dtype=int)]
-    centers = I["U"][center_idx]
-
-    assignments = assign_points_l1(
-        I["U"],
-        centers,
+def create_utility_matrix(I, objective):
+    representative_idx, radius = client_representatives(I)
+    centers = I["U"][representative_idx]
+    assignments = assign_points_l1(I["U"], centers)
+    candidate_idx, eligible, replacement_radius = replacement_candidates(
+        I, centers, radius
     )
-
-    t = I["t"]
-    k = len(center_idx)
-    G = np.asarray(I["G"], dtype=int)
-    group_sizes = np.bincount(G, minlength=t)
-    cluster_sizes = np.bincount(assignments, minlength=k)
-
-    U = np.zeros((t, k), dtype=float)
-    for j in range(k):
-        members = assignments == j
-        cluster_idx = np.flatnonzero(members)
-        hits = np.bincount(G[members], minlength=t)
-        for i in range(t):
-            if np.intersect1d(cluster_idx, I["GG_idx"][i]).size:
-                if objective=="global":
-                    U[i, j] = hits[i] / group_sizes[i]
-                else:
-                    U[i, j] = hits[i] / cluster_sizes[j]
-
-    return U, centers, cost, assignments, apx_ratio
+    counts = prepare_group_cluster_counts(I, assignments)[:, :len(centers)]
+    denominators = counts.sum(axis=1 if objective=="global" else 0, keepdims=True)
+    U = np.divide(
+        counts,
+        denominators,
+        out=np.zeros_like(counts, dtype=float),
+        where=denominators > 0,
+    )
+    U[~eligible] = 0
+    return (
+        U,
+        centers,
+        assignments,
+        counts,
+        candidate_idx,
+        eligible,
+        radius,
+        replacement_radius,
+    )
 
 
 def compute_objective(allocations,utilities):
@@ -118,20 +153,13 @@ def compute_metrics(counts, allocations):
         "local_metric_std": float(local_metric.std()),
     }
 
-def compute_clustering_cost(I, centers, assignments, allocations):
-    clustering_cost = 0.0
-    for j, group in enumerate(allocations):
-        members = np.flatnonzero(assignments == j)
-        if members.size == 0:
-            continue
-        candidates = np.intersect1d(members, I["GG_idx"][group])
-        distances = l1_distances(I["U"][candidates], centers[j])
-        center_idx = candidates[np.argmin(distances)]
-        cluster_cost = l1_distances(
-            I["U"][members], I["U"][center_idx]
-        ).max()
-        clustering_cost = max(clustering_cost, float(cluster_cost))
-    return clustering_cost
+def compute_clustering_cost(I, assignments, allocations, candidate_idx):
+    center_idx = candidate_idx[allocations, np.arange(len(allocations))]
+    centers = I["U"][center_idx]
+    clients = np.asarray(I["C_idx"])
+    return np.abs(
+        I["U"][clients] - centers[assignments[clients]]
+    ).sum(axis=1).max()
 
 def compute_metrics_baseline(I, center_idx):
 

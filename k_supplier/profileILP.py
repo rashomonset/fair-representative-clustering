@@ -9,7 +9,7 @@ import time
 from helper_routines import compute_k_supplier_cost
 from utils import *
 
-def ILP(utilities,epsilon,seed,logfile,threads,timelimit=None):
+def ILP(utilities, eligible, epsilon, seed, logfile, threads, timelimit=None):
     """
     m agents
     n goods
@@ -25,12 +25,18 @@ def ILP(utilities,epsilon,seed,logfile,threads,timelimit=None):
                 U[i,j] = np.power(1+epsilon,k)
 
     active = np.any(U > 0, axis=0)
-    profiles, cluster_to_profile, counts = np.unique(
-        U[:, active].T,
+    profile_data = np.concatenate(
+        [U[:, active].T, eligible[:, active].T],
+        axis=1,
+    )
+    profile_data, cluster_to_profile, counts = np.unique(
+        profile_data,
         axis=0,
         return_inverse=True,
-        return_counts=True
+        return_counts=True,
     )
+    profiles = profile_data[:, :m]
+    profile_eligible = profile_data[:, m:].astype(bool)
     num_profiles = len(profiles)
     model = gp.Model("additive_apx")
     model.setParam("Seed", seed)
@@ -51,10 +57,10 @@ def ILP(utilities,epsilon,seed,logfile,threads,timelimit=None):
         model.addConstr(gp.quicksum(profiles[t, i] * x[t, i] for t in range(num_profiles)) >= C)
     
     model.addConstrs(
-        (x[t, i] == 0
+        x[t, i] == 0
         for t in range(num_profiles)
         for i in range(m)
-        if profiles[t, i] == 0)
+        if not profile_eligible[t, i]
     )
 
     model.setObjective(C, GRB.MAXIMIZE)
@@ -90,48 +96,50 @@ def recover_allocations(X, inverse, prng):
 def additive_apx_ILP(I, objective, prepared, timelimit=None):
 
     prng = np.random.default_rng(I["seed"])
-    U, centers, pre_cost, assignments, apx_ratio, prep_runtime = prepared
+    (U, centers, assignments, counts, candidate_idx,
+        eligible, radius, replacement_radius, prep_runtime) = prepared
 
-    start = time.time()
+    start = time.perf_counter()
 
-    counts = prepare_group_cluster_counts(I, assignments)
     epsilon = I["epsilon"]
     ILP_obj, X, gap, status, cluster_to_profile, active, ILP_bound, absolute_gap = ILP(
         utilities=U,
-        epsilon=epsilon,
+        eligible=eligible,
+        epsilon=I["epsilon"],
         seed=I["seed"],
         logfile=f"logs/{I['dataset']}_additive_apx_ILP_{I['seed']}.log",
         threads=1,
-        timelimit=timelimit
-    )
-
-    active_allocations = recover_allocations(
-        X,
-        inverse=cluster_to_profile,
-        prng=prng
+        timelimit=timelimit,
     )
 
     allocations = np.full(U.shape[1], -1, dtype=int)
-    allocations[active] = active_allocations
+    allocations[active] = recover_allocations(
+        X,
+        inverse=cluster_to_profile,
+        prng=prng,
+    )
 
     inactive = np.flatnonzero(~active)
     if inactive.size:
         allocations[inactive] = np.argmax(
-            U[:,inactive],
+            np.where(eligible[:, inactive], U[:, inactive], -np.inf),
             axis=0,
         )
+    columns = np.arange(U.shape[1])
 
-    runtime = prep_runtime + time.time() - start
+    runtime = prep_runtime + time.perf_counter() - start
     metrics = compute_metrics(counts,allocations)
     metrics["centers"]=centers.tolist()
 
     return [{
         "runtime":runtime,
-        "apx_ratio":apx_ratio,
-        "pre_cost":pre_cost,
+        "apx_ratio":3,
+        "pre_cost":radius,
         "post_cost": compute_clustering_cost(
-            I, centers, assignments, allocations
+            I, assignments, allocations, candidate_idx
         ),
+        "replacement_radius": replacement_radius,
+        "cost_bound": radius + replacement_radius,
         "ILP_obj":ILP_obj,
         "gap":gap,
         "status":status,

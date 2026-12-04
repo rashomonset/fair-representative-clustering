@@ -59,7 +59,7 @@ def generate_instances(dataset, name):
         yield instance
 
 
-def run_baseline(instance, baseline):
+def run_baseline(instance, baseline, objective):
 
     start = time.time()
     _, center_idx, cost, apx_ratio = baseline(instance, instance["seed"])
@@ -72,6 +72,7 @@ def run_baseline(instance, baseline):
     to_store = ["dataset","split","n", "d", "t", "k", "n_c", "n_f", "GG_sizes", "rvec", "seed"]
 
     output = {key:instance[key] for key in to_store}
+    output["objective"] = objective
     output["cost"] = cost
     output["post_cost"] = cost
     output["runtime"] = runtime
@@ -90,11 +91,10 @@ def run_approximations(instance, objective):
         "n_f", "GG_sizes", "rvec", "seed"
     ]
     output = {key: instance[key] for key in to_store}
+    output["objective"] = objective
 
     start = time.time()
-    prepared = create_utility_matrix(
-        instance, k_supplier, objective
-    )
+    prepared = create_utility_matrix(instance, objective)
     prepared = (*prepared, time.time() - start)
 
     for metrics in assignment_LP(
@@ -161,7 +161,7 @@ if __name__ == "__main__":
         futures = []
         for instance in generate_instances(dataset,name):
             futures += [
-                ex.submit(run_baseline, instance.copy(), baseline)
+                ex.submit(run_baseline, instance.copy(), baseline, objective)
                 for baseline in BASELINES
             ]
             futures.append(

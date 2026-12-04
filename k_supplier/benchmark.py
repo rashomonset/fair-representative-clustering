@@ -25,7 +25,7 @@ RESULT_COLUMNS = [
     "epsilon","delta","l","apx_ratio",
     "LP_obj", "ILP_obj","gap","absolute_gap","ILP_bound","status",
     "construction_runtime","allocation_runtime","total_runtime",
-    "cost", "pre_cost", "post_cost", 
+    "cost", "pre_cost", "post_cost", "replacement_radius", "cost_bound",
     "global_metric_by_group","global_metric_min", "global_metric_max", "global_metric_std",
     "local_metric_by_group","local_metric_min", "local_metric_max", "local_metric_std"
 ]
@@ -109,22 +109,8 @@ def generate_instances(master_seed=DEFAULT_MASTER_SEED):
 
 def prepare_instance(instance, objective):
     start = time.perf_counter()
-    utilities, centers, pre_cost, assignments, apx_ratio = (
-        create_utility_matrix(
-            instance,
-            k_supplier,
-            objective,
-        )
-    )
-    prep_runtime = time.perf_counter() - start
-    return (
-        utilities,
-        centers,
-        pre_cost,
-        assignments,
-        apx_ratio,
-        prep_runtime,
-    )
+    prepared = create_utility_matrix(instance, objective)
+    return (*prepared, time.perf_counter() - start)
 
 def run_algorithm(instance,prepared,objective,method,timelimit=1800):
 
